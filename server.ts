@@ -166,7 +166,11 @@ ${diffInstruction}
 - Tỷ lệ theo chủ đề: ${JSON.stringify(topicResults)}
 - Các câu sai: ${JSON.stringify(wrongQuestionsSummary)}
 
-Hãy xác định các lỗ hổng kiến thức chính trong môn ${subjectName} và tạo lộ trình ôn tập 5 ngày cá nhân hóa.`;
+Hãy xác định các lỗ hổng kiến thức chính trong môn ${subjectName} và tạo lộ trình ôn tập 5 ngày cá nhân hóa.
+QUAN TRỌNG: Với mỗi ngày trong lộ trình (Ngày 1 đến Ngày 5), hãy cung cấp đầy đủ kiến thức thực chất để học sinh học được ngay:
+- 'theory': BẮT BUỘC ghi trực tiếp các CÔNG THỨC TOÁN/LÝ/HÓA, ĐỊNH LÝ, QUY TẮC NGỮ PHÁP, ĐOẠN MÃ/THUẬT TOÁN hoặc LÝ THUYẾT CHÍNH XÁC của chủ đề ngày đó (viết cụ thể từng công thức, ký hiệu, điều kiện áp dụng, ví dụ ngắn; TUYỆT ĐỐI KHÔNG viết chung chung kiểu "Hãy ôn lại công thức của chủ đề...").
+- 'studyGuide': Danh sách 3-4 bước hướng dẫn cách học, cách giải dạng bài đó từng bước rõ ràng.
+- 'tips': Lưu ý quan trọng, bẫy đề thi hoặc lỗi sai phổ biến cần tránh.`;
 
       let response;
       const candidateModels = ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.1-pro-preview"];
@@ -210,9 +214,11 @@ Hãy xác định các lỗ hổng kiến thức chính trong môn ${subjectName
                         durationMinutes: { type: Type.NUMBER },
                         description: { type: Type.STRING },
                         topic: { type: Type.STRING },
-                        completed: { type: Type.BOOLEAN },
+                        theory: { type: Type.STRING },
+                        studyGuide: { type: Type.ARRAY, items: { type: Type.STRING } },
+                        tips: { type: Type.STRING },
                       },
-                      required: ["day", "title", "durationMinutes", "description", "topic"],
+                      required: ["day", "title", "durationMinutes", "description", "topic", "theory", "studyGuide", "tips"],
                     },
                   },
                 },
@@ -237,6 +243,72 @@ Hãy xác định các lỗ hổng kiến thức chính trong môn ${subjectName
       return res.json({ success: true, data: { ...gapData, isAiGenerated: true } });
     } catch (error: any) {
       console.error("❌ Lỗi Gemini API (Phân tích):", error?.message || error);
+      return res.json({ success: false, error: error?.message, isFallback: true });
+    }
+  });
+
+  // 3. API Sinh Lý thuyết & Hướng dẫn học chi tiết cho từng ngày trong lộ trình
+  app.post("/api/roadmap-guide", async (req, res) => {
+    const { subjectName = 'Toán học', day = 1, title = '', topic = '', description = '' } = req.body || {};
+    const apiKey = getGeminiKey();
+
+    if (!apiKey) {
+      return res.json({ success: false, message: "Thiếu GEMINI_API_KEY", isFallback: true });
+    }
+
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Bạn là giáo viên giỏi môn ${subjectName}.
+Hãy soạn phần LÝ THUYẾT TRỌNG TÂM và HƯỚNG DẪN HỌC CHI TIẾT cho buổi ôn tập Ngày ${day}:
+- Môn học: ${subjectName}
+- Chủ đề: ${topic}
+- Tiêu đề buổi học: ${title}
+- Mô tả mục tiêu: ${description}
+
+Yêu cầu trả về JSON với 3 trường:
+1. 'theory': BẮT BUỘC đưa ra chính xác các CÔNG THỨC, ĐỊNH LÝ, PHƯƠNG TRÌNH, QUY TẮC NGỮ PHÁP hoặc LÝ THUYẾT CỤ THỂ của chủ đề "${topic}" môn ${subjectName} để người học đọc là nắm được kiến thức ngay (gạch đầu dòng rõ ràng, kèm điều kiện áp dụng). TUYỆT ĐỐI KHÔNG viết câu chung chung kiểu "hãy hệ thống lại công thức".
+2. 'studyGuide': Mảng gồm 4 bước hướng dẫn giải bài tập và thực hành cụ thể cho chủ đề "${topic}".
+3. 'tips': 1-2 lưu ý quan trọng hoặc bẫy thường gặp khi làm bài thi phần này.`;
+
+      let response;
+      const candidateModels = ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.1-pro-preview"];
+      let lastErr = null;
+
+      for (const model of candidateModels) {
+        try {
+          response = await ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  theory: { type: Type.STRING },
+                  studyGuide: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  tips: { type: Type.STRING },
+                },
+                required: ["theory", "studyGuide", "tips"],
+              },
+            },
+          });
+          if (response && response.text) break;
+        } catch (err: any) {
+          lastErr = err;
+          console.warn(`Model ${model} in roadmap-guide failed:`, err?.message || err);
+        }
+      }
+
+      if (!response || !response.text) {
+        throw lastErr || new Error("Không thể tạo hướng dẫn học từ AI");
+      }
+
+      let rawText = (response.text || "").replace(/```json/g, "").replace(/```/g, "").trim();
+      const guideData = JSON.parse(rawText);
+
+      return res.json({ success: true, data: guideData });
+    } catch (error: any) {
+      console.error("❌ Lỗi Gemini API (Hướng dẫn học):", error?.message || error);
       return res.json({ success: false, error: error?.message, isFallback: true });
     }
   });
